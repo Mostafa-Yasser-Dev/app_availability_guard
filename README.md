@@ -1,16 +1,64 @@
-# app_availability_guard
+<h1 align="center">app_availability_guard</h1>
 
-A private, local Flutter package combining App Update and Maintenance. Firebase remains initialized by the host. No dependency on Sahhal, GoRouter, GetIt, application translations, or application API clients exists inside this package.
+<p align="center">
+  Force updates, optional update prompts, and maintenance mode for Flutter,
+  driven by Firebase Remote Config.
+</p>
 
-## Install
+<p align="center">
+  <a href="https://pub.dev/packages/app_availability_guard"><img alt="pub package" src="https://img.shields.io/pub/v/app_availability_guard.svg"></a>
+  <a href="https://github.com/YOUR_USERNAME/app_availability_guard/actions"><img alt="build" src="https://github.com/YOUR_USERNAME/app_availability_guard/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+</p>
+
+---
+
+## Why this package?
+
+Shipping a broken build or running a backend migration shouldn't mean hoping users update. `app_availability_guard` gives you one controller and one widget that decide, at any moment, whether your app should be:
+
+| State | What the user sees |
+| --- | --- |
+| 🛠 **Maintenance** | A blocking maintenance screen (from Remote Config *or* an API outage) |
+| ⛔ **Mandatory update** | A blocking "update required" screen |
+| 💡 **Optional update** | A dismissible "update available" prompt |
+| ✅ **Available** | Your app, untouched |
+
+## Features
+
+- Separate Remote Config keys per platform (iOS / Android)
+- Dotted numeric version comparison (`1.10 > 1.9`, `1.0 == 1.0.0`)
+- Real-time Remote Config updates, with refresh on startup and on resume
+- Optional API health check callback
+- Defers update prompts during critical work (uploads, payments) and never cancels them
+- Custom UI through builders, or localized default screens via `GuardStrings`
+- Protects the back gesture and predictive back on guarded routes
+- No dependency on GoRouter, GetIt, or your app's API client or translations
+
+## Installation
+
+```yaml
+dependencies:
+  app_availability_guard: ^0.1.0
+```
+
+Or straight from GitHub:
 
 ```yaml
 dependencies:
   app_availability_guard:
-    path: packages/app_availability_guard
+    git:
+      url: https://github.com/YOUR_USERNAME/app_availability_guard.git
+      ref: v0.1.0
 ```
 
-Initialize Firebase in application bootstrap, then define your parameter names in an application configuration file and create one controller for the application lifetime:
+Firebase must already be initialized in your app (`Firebase.initializeApp()`).
+
+## Quick start
+
+### 1. Define your Remote Config key names
+
+The package ships **no default key names**. Your app owns the mapping, so you can use different keys per project or environment.
 
 ```dart
 const appGuardKeys = GuardConfigKeys(
@@ -27,7 +75,11 @@ const appGuardKeys = GuardConfigKeys(
   maintenanceMessage: 'my_app_maintenance_message',
   maintenanceEndTime: 'my_app_maintenance_end_time',
 );
+```
 
+### 2. Create one controller for the app's lifetime
+
+```dart
 final controller = AppGuardController(
   repository: FirebaseGuardRepository(
     FirebaseRemoteConfig.instance,
@@ -37,14 +89,16 @@ final controller = AppGuardController(
       additionalDefaults: {'unrelated_feature_enabled': false},
     ),
   ),
-  apiUnavailable: apiUnavailableNotifier, // optional ValueListenable<bool>
-  criticalOperationActive: criticalWorkNotifier, // optional
-  checkApiAvailable: checkApiAvailability, // optional Future<bool> callback
+  apiUnavailable: apiUnavailableNotifier,         // optional ValueListenable<bool>
+  criticalOperationActive: criticalWorkNotifier,  // optional ValueListenable<bool>
+  checkApiAvailable: checkApiAvailability,        // optional Future<bool> Function()
 );
 final guardObserver = GuardNavigatorObserver(controller);
 ```
 
-Register `guardObserver` on the application's Navigator or GoRouter and wrap the builder child:
+### 3. Wrap your app
+
+**MaterialApp**
 
 ```dart
 MaterialApp(
@@ -54,75 +108,122 @@ MaterialApp(
     child: child!,
   ),
   home: const HomeScreen(),
-)
+);
 ```
 
-For GoRouter, pass `observers: [guardObserver]` to GoRouter and use the same gate in `MaterialApp.router.builder`. The observer protects the host route's back gesture/predictive-back behavior, while the gate owns its presentation Navigator. For apps with additional nested navigators, register an observer attached to the same controller on each navigator whose routes must be protected.
+**GoRouter**
 
-At shutdown detach/dispose the observer, then await `controller.close()` (or call `dispose()` from a widget's disposal method). The controller owns its repository. Do not share one repository between controllers. Host-owned notifiers are not disposed by the package.
+```dart
+final router = GoRouter(observers: [guardObserver], routes: [...]);
 
-## App-owned Firebase keys
+MaterialApp.router(
+  routerConfig: router,
+  builder: (context, child) => AppGuardGate(
+    controller: controller,
+    child: child!,
+  ),
+);
+```
 
-`FirebaseGuardConfiguration.keys` and all twelve `GuardConfigKeys` fields are required. The package contains no default Firebase parameter names. Each application owns its mapping; use different mappings for different projects or environments without editing the package. Configure matching parameters in Firebase Remote Config. Passing names here sets local defaults; it does not create or publish Console parameters.
+With additional nested navigators, attach an observer to the **same controller** on each navigator whose routes must be protected.
 
-| Mapping fields | Type | Local fallback |
-| --- | --- | --- |
-| `iosLatest`, `androidLatest` | String | `0.0.0` |
-| `iosMinimum`, `androidMinimum` | String | `0.0.0` |
-| `iosStore`, `androidStore` | String | Empty |
-| `iosNotes`, `androidNotes` | String | Empty |
-| `maintenanceEnabled` | Boolean | `false` |
-| `maintenanceTitle`, `maintenanceMessage`, `maintenanceEndTime` | String | Empty |
+### 4. Shut down cleanly
 
-Use distinct, nonblank names. Blank maintenance values use UI defaults. End time stays a raw string in the package and its default surface. Apps can parse and format ISO 8601 values in their `maintenanceBuilder`; Sahhal uses its own `AppDateFormat` to display the device-local date/time in the current app language, preserving non-date estimates as text. Enter timestamps such as `2026-11-20T23:59:59Z` without surrounding quotes. Formatting never adds a countdown or automatically expires the policy. Publish `false` for the parameter mapped to `maintenanceEnabled` to end planned maintenance.
+```dart
+await controller.close(); // or controller.dispose() from a widget's dispose()
+```
 
-The adapter owns **all SDK defaults and fetch settings** by default. Include the host's other defaults in `additionalDefaults`; guard defaults under the supplied names take precedence on conflicts. If the application already has a central Remote Config owner, use `configureSdk: false` and configure defaults/settings there; `appGuardKeys.defaults` supplies the safe fallback map under your names. Do not run competing initialization services against the same SDK instance.
+The controller owns its repository, so don't share one repository between controllers. Notifiers you pass in are yours to dispose.
 
-## Decisions
+## Remote Config parameters
 
-1. Firebase maintenance **or** API unavailability shows maintenance immediately.
-2. Otherwise a mandatory update is presented, unless critical work is active.
-3. Otherwise an optional update is presented when eligible and not suppressed.
-4. Otherwise the application is accessible.
+You create these in the Firebase Console under the names you chose in `GuardConfigKeys`. Passing names in code only sets **local defaults**. It does not create or publish Console parameters.
 
-Maintenance does not cancel uploads. The gate retains the application's mounted subtree. Critical-operation signals defer update UI, not maintenance. When maintenance ends, the next applicable update UI is revealed.
+| Field | Type | Local fallback | Purpose |
+| --- | --- | --- | --- |
+| `iosLatest`, `androidLatest` | String | `0.0.0` | Newest released version |
+| `iosMinimum`, `androidMinimum` | String | `0.0.0` | Oldest allowed version (below this means mandatory update) |
+| `iosStore`, `androidStore` | String | empty | Store listing URL |
+| `iosNotes`, `androidNotes` | String | empty | Release notes shown in the prompt |
+| `maintenanceEnabled` | Boolean | `false` | Turns maintenance on or off |
+| `maintenanceTitle`, `maintenanceMessage` | String | empty | Maintenance copy (blank uses UI defaults) |
+| `maintenanceEndTime` | String | empty | Raw string, e.g. `2026-11-20T23:59:59Z` (no surrounding quotes) |
 
-Numeric dotted versions are compared component-by-component, with missing trailing components treated as zero. `1.10 > 1.9` and `1.0 == 1.0.0`. Prerelease/build suffixes are not supported. `PackageInfo.version` is used; build-only releases cannot be distinguished. Invalid versions or reversed bounds report an error and retain the previous valid update decision. On first startup with no valid decision, invalid update policy alone does not block access. Maintenance is evaluated independently.
+Notes:
+- All twelve keys are required. Use distinct, non-blank names.
+- The end time stays a raw string. Parse and format it in your `maintenanceBuilder`. The package never shows a countdown and never expires maintenance on its own. **Publish `false` for `maintenanceEnabled` to end it.**
 
-## Refresh semantics
+## How decisions are made
 
-- `refresh()`: requests SDK fetch/activation, reads installed metadata, and invokes the optional API checker. Concurrent calls coalesce.
-- `reevaluate()`: reads available policy/metadata without requesting a backend fetch or API check.
-- `allowOptionalPromptAgain()`: clears optional prompt suppression; does not fetch.
-- Gate defaults: startup and resume refresh enabled; independently configurable.
-- Real-time Firebase publications activate and reevaluate both policies.
+Evaluated top to bottom, first match wins:
 
-There is no application cooldown. Defaults remain a ten-second fetch timeout and one-hour minimum fetch interval. A refresh is **not a guarantee of network freshness**. A cached mandatory policy can remain active offline or after a server-side rollback until newer values arrive. `PolicyOrigin.refreshed` means a successful fetch/activate call, not proof of a fresh network response. `lastSuccessfulFetch` exposes SDK timing. PackageInfo may cache metadata within the process; a newly installed binary is normally evaluated on a new-process launch.
+1. **Maintenance**: Remote Config flag *or* API unavailable, shown immediately.
+2. **Mandatory update**: unless critical work is active.
+3. **Optional update**: when eligible and not suppressed.
+4. **Accessible**: your app.
 
-Refresh progress is independent from policy. Existing blocking UI stays visible until refresh work completes. Failed refreshes preserve previous restrictions. Errors are exposed through `lastError`/`onError`; Firebase fallback diagnostics use `FirebaseGuardConfiguration.onError`.
+Maintenance never cancels in-flight work. The gate keeps your app's subtree mounted underneath. Critical-operation signals defer *update* UI only, not maintenance. When maintenance ends, any applicable update prompt is revealed next.
+
+### Version rules
+- Dotted numeric only, compared component by component, with missing parts treated as zero.
+- No prerelease or build suffixes.
+- Uses `PackageInfo.version`, so build-number-only releases can't be distinguished.
+- An invalid version or a reversed range reports an error and **keeps the last valid decision**. On first launch with no valid decision, a bad update policy alone does not block the app. Maintenance is evaluated independently.
+
+## Refreshing
+
+| Method | Fetches from Firebase? | Calls API checker? | Use when |
+| --- | --- | --- | --- |
+| `refresh()` | ✅ | ✅ | Startup, resume, or a "Try again" button (concurrent calls coalesce) |
+| `reevaluate()` | ❌ | ❌ | Re-read already-available policy and metadata |
+| `allowOptionalPromptAgain()` | ❌ | ❌ | Clear optional-prompt suppression |
+
+The gate refreshes on startup and on resume by default, and each can be toggled independently. Real-time Remote Config publications activate and re-evaluate both policies.
+
+> ⚠️ **A refresh is not a freshness guarantee.** There is no app-level cooldown, but the defaults are a 10-second fetch timeout and a 1-hour minimum fetch interval. A cached mandatory policy can stay active offline, or after a server-side rollback, until newer values arrive. `PolicyOrigin.refreshed` means the fetch/activate call succeeded, not that the data came fresh from the network. Use `lastSuccessfulFetch` for SDK timing.
+
+Refresh progress is independent of policy. Blocking UI stays visible until refresh work finishes, and failed refreshes keep the previous restrictions. Errors surface through `lastError` / `onError`. Firebase fallback diagnostics go through `FirebaseGuardConfiguration.onError`.
 
 ## Store handling
 
-The default validator accepts App Store and Google Play listing URL forms. Other distribution channels can supply `isStoreUriAllowed`. The host is responsible for publishing the correct application's URL and ensuring the required release is available to the targeted users. Version enforcement does not validate store rollout availability.
+- The default validator accepts App Store and Google Play listing URL forms. For other channels, pass `isStoreUriAllowed`.
+- You are responsible for publishing the right URL and making sure the required release is available to targeted users. Version enforcement does not check store rollout status.
+- `openStore()` coalesces repeated taps and returns a `StoreOpenResult`. On failure, recovery controls stay visible.
+- A successful launch dismisses **optional** UI only. It does not prove installation and never releases a mandatory block.
 
-`openStore()` coalesces launch taps and returns `StoreOpenResult`. Failed/invalid launches leave recovery controls visible. A successful launch dismisses only optional UI; it does not prove installation and does not release mandatory enforcement.
+## Custom UI and localization
 
-## Custom UI and translations
+Use `GuardStrings` for localized default copy, or supply your own builders:
 
-Use `GuardStrings` for localized default copy or provide `maintenanceBuilder`, `mandatoryBuilder`, and `optionalBuilder`. Each builder receives the controller and a context inside the package Navigator. Use `refresh`, `openStore`, and `dismissOptional`; do not manually pop the host Navigator. Default screens use the ambient ThemeData and scroll for limited viewports.
+```dart
+AppGuardGate(
+  controller: controller,
+  maintenanceBuilder: (context, controller) => MyMaintenanceScreen(controller),
+  mandatoryBuilder:   (context, controller) => MyForceUpdateScreen(controller),
+  optionalBuilder:    (context, controller) => MyUpdateSheet(controller),
+  child: child!,
+);
+```
 
-Sahhal demonstrates custom builders using its existing screens and localization files. Remote strings are displayed as provided; language targeting belongs to the host/Firebase configuration.
+Inside builders, call `controller.refresh`, `controller.openStore`, and `controller.dismissOptional`. **Don't pop the host Navigator manually.** Builders run inside the package's own Navigator. Default screens follow the ambient `ThemeData` and scroll on small viewports. Remote strings are displayed as-is, so language targeting belongs in your Firebase configuration.
 
-## Layout
+## Using your own Remote Config setup
 
-- `domain`: policy entities, repository contracts, numeric version comparison and evaluation.
-- `data`: Firebase adapter/configuration and platform metadata/store adapters.
-- `application`: controller, independent policy/progress state, concurrency and presentation eligibility.
-- `presentation`: gate, host Navigator observer, default UI and copy customization.
+By default the adapter owns all SDK defaults and fetch settings. Add your other defaults through `additionalDefaults` (guard keys win on conflicts). If your app already has a central Remote Config owner, pass `configureSdk: false` and use `appGuardKeys.defaults` as the safe fallback map. Don't run two initialization services against the same SDK instance.
 
-## Example and validation
+## Architecture
 
-The offline example demonstrates optional, mandatory, maintenance, API outage and critical-work scenarios. It simulates policy changes and store success; it does not contact Firebase or install anything.
+```
+lib/
+├── domain/        Policy entities, repository contracts, version comparison & evaluation
+├── data/          Firebase adapter/config, platform metadata & store adapters
+├── application/   Controller, policy/progress state, concurrency, eligibility
+└── presentation/  Gate, Navigator observer, default UI, copy customization
+```
+
+## Example
+
+The offline example simulates optional, mandatory, maintenance, API-outage, and critical-work scenarios. It doesn't contact Firebase or install anything.
 
 ```sh
 cd example
@@ -130,7 +231,7 @@ flutter create --platforms=android,ios,web .
 flutter run
 ```
 
-From the package directory:
+## Development
 
 ```sh
 flutter pub get
@@ -138,4 +239,10 @@ flutter analyze
 flutter test
 ```
 
-The package is marked `publish_to: none`. No public publishing, Firebase policy publishing, or store deployment is performed by this migration.
+## Contributing
+
+Issues and pull requests are welcome. Please run `flutter analyze` and `flutter test` before opening a PR.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
